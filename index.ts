@@ -9,7 +9,9 @@
  * 2. In-Memory Set (Default fallback if neither is available).
  */
 
-// NOTE: Firebase imports and logic have been removed as requested.
+// --- NEW AXIOS IMPORT ---
+import axios, { AxiosError } from 'axios';
+import 'dotenv/config';
 
 // --- CONFIGURATION ---
 const MAX_BET_AMOUNT = 10; // Max Mana to risk per trade (M$)
@@ -87,44 +89,63 @@ class ManifoldAPI {
     private baseUrl = "https://manifold.markets/api/v0";
 
     constructor(apiKey: string) {
-        this.apiKey = apiKey;
+        // CRITICAL FIX: Ensure the API key is trimmed to remove any leading/trailing whitespace
+        // that might be accidentally included when reading from the .env file or environment variable.
+        this.apiKey = apiKey ? apiKey.trim() : "";
     }
 
-    private getAuthHeaders(): HeadersInit {
+    private getAuthHeaders(): { [key: string]: string } {
+        // Headers are now returned as a simple object suitable for axios config
         return {
             'Content-Type': 'application/json',
-            'Authorization': `Key ${this.apiKey}`
+            'Authorization': `Key ${this.apiKey}` 
         };
     }
 
     public async initialize(): Promise<User> {
         console.log("API: Authenticating and fetching user data (/me)...");
         
-        const response = await fetch(`${this.baseUrl}/me`, {
-            method: 'GET',
-            headers: this.getAuthHeaders(),
-        });
-
-        if (!response.ok) {
-            throw new Error(`Authentication failed or API error: ${response.status} ${response.statusText}`);
+        // Log the actual header being sent (first 10 characters of the key for safety)
+        const authHeaderValue = `Key ${this.apiKey.substring(0, 10)}...`;
+        console.log(`Debug Header (Partial Key): Authorization: ${authHeaderValue}`);
+        
+        // Ensure the API key is not empty before proceeding
+        if (!this.apiKey) {
+             throw new Error("Manifold API Key is empty. Please set MANIFOLD_API_KEY in your environment.");
         }
+        
+        try {
+            // Using axios.get (Replaced fetch)
+            const response = await axios.get<User>(`${this.baseUrl}/me`, {
+                headers: this.getAuthHeaders(),
+            });
 
-        const userData: User = await response.json() as User;
-        this.userId = userData.id;
-        this.user = userData;
-        console.log(`API: Successfully authenticated as user: ${userData.username} (ID: ${this.userId})`);
-        return userData;
+            const userData: User = response.data;
+            this.userId = userData.id;
+            this.user = userData;
+            console.log(`API: Successfully authenticated as user: ${userData.username} (ID: ${this.userId})`);
+            return userData;
+            
+        } catch (error) {
+            const axiosError = error as AxiosError;
+            const status = axiosError.response?.status || 'N/A';
+            const errorData = axiosError.response?.data ? JSON.stringify(axiosError.response.data) : 'No response data';
+            
+            throw new Error(`Authentication failed or API error: ${status} ${axiosError.message} ${errorData}`);
+        }
     }
 
     private async getUserIdByUsername(username: string): Promise<string | null> {
         console.log(`API: Fetching ID for creator username: ${username}...`);
-        const response = await fetch(`${this.baseUrl}/user/${username}/lite`);
-        if (!response.ok) {
-            console.error(`Could not find user ${username}.`);
+        
+        try {
+            // Using axios.get (Replaced fetch)
+            const response = await axios.get<{ id: string }>(`${this.baseUrl}/user/${username}/lite`);
+            return response.data.id;
+        } catch (error) {
+            console.error(`Could not find user ${username}.`, error);
             return null;
         }
-        const userLite: { id: string } = await response.json() as any;
-        return userLite.id;
     }
 
     async fetchOpenMarkets(): Promise<Market[]> {
@@ -141,22 +162,24 @@ class ManifoldAPI {
         console.log(`API: Searching for open markets by ${TARGET_CREATOR_USERNAME} (ID: ${creatorId})...`);
         
         const url = `${this.baseUrl}/search-markets?filter=open&creatorId=${creatorId}&limit=1000&sort=newest`;
-        const response = await fetch(url);
         
-        if (!response.ok) {
-             throw new Error(`Failed to fetch markets: ${response.status} ${response.statusText}`);
+        try {
+            // Using axios.get (Replaced fetch)
+            const response = await axios.get<Market[]>(url);
+            const openMarkets: Market[] = response.data;
+            
+            console.log(`API: Found ${openMarkets.length} truly open markets by ${TARGET_CREATOR_USERNAME} using server-side filter.`);
+            
+            return openMarkets;
+            // --- START: Simulated Markets for Demo ---
+            /*return [
+                { id: "market_real_01", question: "Will the current Bitcoin price exceed $70,000 before year-end?", probability: 0.60, isResolved: false, creatorId: creatorId, creatorUsername: TARGET_CREATOR_USERNAME },
+                { id: "market_real_02", question: "Will the next major tech launch be delayed? (Research company announcements)", probability: 0.35, isResolved: false, creatorId: creatorId, creatorUsername: TARGET_CREATOR_USERNAME },
+            ];*/
+            // --- END: Simulated Markets for Demo ---
+        } catch (error) {
+             throw new Error(`Failed to fetch markets: ${(error as AxiosError).message}`);
         }
-        
-        const openMarkets: Market[] = await response.json();
-        
-        console.log(`API: Found ${openMarkets.length} truly open markets by ${TARGET_CREATOR_USERNAME} using server-side filter.`);
-        
-        // --- START: Simulated Markets for Demo ---
-        return [
-            { id: "market_real_01", question: "Will the current Bitcoin price exceed $70,000 before year-end?", probability: 0.60, isResolved: false, creatorId: creatorId, creatorUsername: TARGET_CREATOR_USERNAME },
-            { id: "market_real_02", question: "Will the next major tech launch be delayed? (Research company announcements)", probability: 0.35, isResolved: false, creatorId: creatorId, creatorUsername: TARGET_CREATOR_USERNAME },
-        ];
-        // --- END: Simulated Markets for Demo ---
     }
 
     async placeBet(marketId: string, amount: number, outcome: 'YES' | 'NO'): Promise<BetResult> {
@@ -172,25 +195,29 @@ class ManifoldAPI {
             outcome: outcome,
         };
 
-        const response = await fetch(`${this.baseUrl}/bet`, {
-            method: 'POST',
-            headers: this.getAuthHeaders(),
-            body: JSON.stringify(betData),
-        });
+        try {
+            // Using axios.post (Replaced fetch)
+            const response = await axios.post(`${this.baseUrl}/bet`, betData, {
+                headers: this.getAuthHeaders(),
+            });
 
-        if (!response.ok) {
-            const errorBody = await response.json();
-            throw new Error(`Betting failed! Status: ${response.status}. Message: ${errorBody.message || JSON.stringify(errorBody)}`);
+            const betResponse = response.data;
+            
+            return {
+                success: true,
+                betId: betResponse.id,
+                shares: betResponse.shares,
+                newProbability: betResponse.probAfter,
+            };
+        } catch (error) {
+            const axiosError = error as AxiosError;
+            const errorBody = axiosError.response?.data;
+            const message = typeof errorBody === 'object' && errorBody !== null && 'message' in errorBody 
+                ? (errorBody as { message: string }).message 
+                : axiosError.message;
+                
+            throw new Error(`Betting failed! Status: ${axiosError.response?.status || 'N/A'}. Message: ${message}`);
         }
-        
-        const betResponse = await response.json();
-        
-        return {
-            success: true,
-            betId: betResponse.id,
-            shares: betResponse.shares,
-            newProbability: betResponse.probAfter,
-        };
     }
 }
 
@@ -344,15 +371,12 @@ class SmartManifoldBot {
         
         for (let i = 0; i < MAX_RETRIES; i++) {
             try {
-                const response = await fetch(apiUrl, {
-                    method: 'POST',
+                // Using axios.post for the Gemini API call
+                const response = await axios.post(apiUrl, payload, {
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
                 });
 
-                if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
-
-                const result = await response.json();
+                const result = response.data;
                 const jsonText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
 
                 if (jsonText) {
@@ -453,6 +477,14 @@ class SmartManifoldBot {
         }
         
         console.log("\n🤖 Run complete. Waiting for next cycle...");
+
+        function delay(ms:number){
+            return new Promise(ret => {
+                setTimeout(ret,ms);
+            });
+        }
+
+        await delay(1500);
     }
 }
 
